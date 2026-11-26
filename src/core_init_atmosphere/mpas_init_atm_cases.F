@@ -4165,7 +4165,9 @@ module init_atm_cases
       ! For interpolating terrain and land use
       integer :: istatus
 
-      real (kind=RKIND), allocatable, dimension(:,:) :: rslab, maskslab
+      real (kind=RKIND), allocatable, dimension(:,:) :: rslab
+      real (kind=RKIND), allocatable, target, dimension(:,:) :: maskslab, masksoil
+      real (kind=RKIND), pointer, dimension(:,:) :: interp_mask
       integer, dimension(:), pointer :: mask_array
       integer, dimension(nEdges), target :: edge_mask
       logical :: is_sfc_field
@@ -4992,6 +4994,17 @@ module init_atm_cases
             maskslab(field % nx+3, 1:field % ny) = field % slab(3, 1:field % ny)
             call mpas_log_write('minval, maxval of LANDSEA = $r $r', realArgs=(/minval(maskslab), maxval(maskslab)/))
 
+         else if (trim(field % field) == 'SOILM000') then  ! RAP/HRRR soil
+
+            allocate(masksoil(-2:field % nx+3, field % ny))
+            masksoil(1:field % nx, 1:field % ny) = field % slab(1:field % nx, 1:field % ny)
+            masksoil(0, 1:field % ny)  = field % slab(field % nx, 1:field % ny)
+            masksoil(-1, 1:field % ny) = field % slab(field % nx-1, 1:field % ny)
+            masksoil(-2, 1:field % ny) = field % slab(field % nx-2, 1:field % ny)
+            masksoil(field % nx+1, 1:field % ny) = field % slab(1, 1:field % ny)
+            masksoil(field % nx+2, 1:field % ny) = field % slab(2, 1:field % ny)
+            masksoil(field % nx+3, 1:field % ny) = field % slab(3, 1:field % ny)
+
          end if
 
          deallocate(field % slab)
@@ -5005,6 +5018,14 @@ module init_atm_cases
          call mpas_log_write('LANDSEA field not found in meteorological data file ' &
                                       //trim(config_met_prefix)//':'//config_start_time(1:13),                   messageType=MPAS_LOG_ERR)
          call mpas_log_write('********************************************************************************', messageType=MPAS_LOG_CRIT)
+      end if
+
+      if (allocated(masksoil)) then
+         where (maskslab == 1.0_RKIND .and. masksoil == 1.0_RKIND)
+            masksoil = 0.0_RKIND
+         elsewhere
+            masksoil = maskslab
+         end where
       end if
 
       edge_mask(:) = 1
@@ -6729,6 +6750,9 @@ module init_atm_cases
             rslab(field % nx+2, 1:field % ny) = field % slab(2, 1:field % ny)
             rslab(field % nx+3, 1:field % ny) = field % slab(3, 1:field % ny)
 
+            interp_mask => maskslab
+            if (maskval == 0.0 .and. allocated(masksoil)) interp_mask => masksoil
+
             do i=1,nInterpPoints
                if (mask_array(i) /= masked) then
                   lat = latPoints(i)*DEG_PER_RAD
@@ -6748,13 +6772,13 @@ module init_atm_cases
                   end if
                   if (ndims == 1) then
                      if (maskval /= -1.0) then
-                        destField1d(i) = interp_sequence(x, y, 1, rslab, -2, field % nx + 3, 1, field % ny, 1, 1, msgval, interp_list, 1, maskval=maskval, mask_array=maskslab)
+                        destField1d(i) = interp_sequence(x, y, 1, rslab, -2, field % nx + 3, 1, field % ny, 1, 1, msgval, interp_list, 1, maskval=maskval, mask_array=interp_mask)
                      else
                         destField1d(i) = interp_sequence(x, y, 1, rslab, -2, field % nx + 3, 1, field % ny, 1, 1, msgval, interp_list, 1)
                      end if
                   else if (ndims == 2) then
                      if (maskval /= -1.0) then
-                        destField2d(k,i) = interp_sequence(x, y, 1, rslab, -2, field % nx + 3, 1, field % ny, 1, 1, msgval, interp_list, 1, maskval=maskval, mask_array=maskslab)
+                        destField2d(k,i) = interp_sequence(x, y, 1, rslab, -2, field % nx + 3, 1, field % ny, 1, 1, msgval, interp_list, 1, maskval=maskval, mask_array=interp_mask)
                      else
                         destField2d(k,i) = interp_sequence(x, y, 1, rslab, -2, field % nx + 3, 1, field % ny, 1, 1, msgval, interp_list, 1)
                      end if
@@ -6815,7 +6839,7 @@ module init_atm_cases
                      call latlon_to_ij(proj, lat, lon, x, y)
                   end if
                   destField1d(i) = interp_sequence(x, y, 1, rslab, -2, field % nx + 3, 1, field % ny, 1, 1, &
-                                                   msgval, interp_list, 1, maskval=maskval, mask_array=maskslab)
+                                                   msgval, interp_list, 1, maskval=maskval, mask_array=interp_mask)
                end do
             end if
 
@@ -6828,6 +6852,7 @@ module init_atm_cases
       end do
 
       call read_met_close()
+      if (allocated(masksoil)) deallocate(masksoil)
       level_value = mpas_hash_size(level_hash)
       call mpas_hash_destroy(level_hash)
       deallocate(level_hash)
